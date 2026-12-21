@@ -1,0 +1,9 @@
+.git
+.github
+.DS_Store
+bin
+build
+README.md
+# The suite runs in CI and locally, never in the image build; leaving it out
+# keeps a test edit from invalidating the compile layer.
+**/*_test.go

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -e
+cd "$(dirname "$0")"
+# `go run` does not stamp the build with the VCS revision the way `go build`
+# does, so without this the application would report version 0.
+export GIT_COMMIT="${GIT_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}"
+exec go run .

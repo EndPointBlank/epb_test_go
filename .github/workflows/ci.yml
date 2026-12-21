@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    # This repository's default branch is master, not main.
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.23 is the floor go.mod declares; stable is whatever is current.
+        go: [ '1.23', 'stable' ]
+
+    # The Postgres store tests are skipped without TEST_DATABASE_URL, so this is
+    # what makes them run at all: nothing in a plain `go test ./...` on a
+    # laptop exercises the SQL. Each test works in a schema of its own and
+    # drops it.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+
+      # Builds against the SDK version go.mod pins, so this job tests exactly
+      # what a deploy would ship. Breakage on the SDK's master is the
+      # `sdk-canary` job's business, not this one's.
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would change:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # Every socket the suite opens terminates on 127.0.0.1: a stub intake and
+      # stub downstream applications, and the Postgres service above. No
+      # staging, no AWS, no intake, no app_portal and no mesh. If this ever
+      # needs one of those, the implementation has bound itself to something it
+      # should not have.
+      - name: Test
+        run: go test -race -count=1 ./...
+
+  # Early warning: build and test against the SDK's master rather than the
+  # pinned version, so a breaking SDK change shows up here instead of in
+  # someone's dev environment.
+  #
+  # Deliberately a separate job, and deliberately allowed to fail: the pin in
+  # go.mod governs what ships and this job only reports. A red X here means the
+  # SDK's master has moved in a way this app cannot take yet; it does not block
+  # the merge, it tells you the next SDK bump has work in it.
+  sdk-canary:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Override the SDK with master
+        run: |
+          go get github.com/EndPointBlank/end_point_blank_go@master
+          go list -m github.com/EndPointBlank/end_point_blank_go
+
+      - name: Build and vet against SDK master
+        run: |
+          go build ./...
+          go vet ./...
+
+      # The suite drives the SDK's real guards, router, middleware and
+      # authorization seam against a stub intake, so an SDK master that moves
+      # any of them shows up here.
+      - name: Test against SDK master
+        run: go test -count=1 ./...
